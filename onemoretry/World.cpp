@@ -1,6 +1,5 @@
 #include "World.h"
 
-#include "Mesh.h"
 #include "Shader.h"
 
 #include <iostream>
@@ -29,7 +28,7 @@ namespace minecraft {
 
 		std::lock_guard<std::mutex> lock(world_mtx_);
 		if (auto it = chunks_.find(cpos); it != chunks_.end()) {
-			return it->second->blocks[lx][wy][lz];
+			return it->second->At(lx, wy, lz);
 		}
 		return BlockType::Air;
 	}
@@ -43,8 +42,8 @@ namespace minecraft {
 			std::lock_guard<std::mutex> lock(world_mtx_);
 			auto it = chunks_.find(cpos);
 			if (it == chunks_.end()) return false;
-			it->second->blocks[lx][wy][lz] = t;
-			it->second->touched = true;
+			it->second->At(lx, wy, lz) = t;
+			it->second->setTouched(true);
 		}
 
 		RemeshAroundBlock(wx, wy, wz);
@@ -52,25 +51,6 @@ namespace minecraft {
 	}
 
 	void World::RemeshChunkAt(glm::ivec2 chunkPos) {
-		// Вариант А: синхронно (просто и быстро начать)
-		/*
-		std::unique_ptr<Mesh> mesh = std::make_unique<Mesh>(this);
-		const Chunk* ch = nullptr;
-		{
-			std::lock_guard<std::mutex> lock(creation_mtx_);
-			auto it = chunks_.find(chunkPos);
-			if (it == chunks_.end()) return;
-			ch = it->second.get();
-		}
-		mesh->buildFromChunk(ch);
-		mesh->uploadToGPU();
-		{
-			std::lock_guard<std::mutex> lock(creation_mtx_);
-			meshes_[chunkPos] = std::move(mesh);
-		}
-		*/
-
-		// Вариант B: асинхронно — положить в очередь creation_tasks_ и пусть create_worker_ пересоберёт и положит в ready_meshes_.
 		{
 			std::lock_guard<std::mutex> lock(remeshing_mtx_);
 			remeshing_tasks_.push(chunkPos);
@@ -100,30 +80,30 @@ namespace minecraft {
 
 	void World::Draw(const Shader* sh) {
 		std::vector<std::unique_ptr<Chunk>> readyChunks;
-		std::vector<std::unique_ptr<Mesh>> readyMeshes;
+	//	std::vector<std::unique_ptr<Mesh>> readyMeshes;
 		{
 			std::lock_guard<std::mutex> lock(creation_mtx_);
-			while (!ready_chunks_.empty() && !ready_meshes_.empty()) {
+			while (!ready_chunks_.empty()) {
 				std::unique_ptr<Chunk> chunk = std::move(ready_chunks_.front());
-				std::unique_ptr<Mesh> mesh = std::move(ready_meshes_.front());
+				// std::unique_ptr<Mesh> mesh = std::move(ready_meshes_.front());
 
 				ready_chunks_.pop();
-				ready_meshes_.pop();
+				// ready_meshes_.pop();
 
 				readyChunks.push_back(std::move(chunk));
-				readyMeshes.push_back(std::move(mesh));
+				// readyMeshes.push_back(std::move(mesh));
 			}
 		}
 
-		std::vector < std::unique_ptr<Mesh>> remeshedMeshes;
+		std::vector <ChunkPtr> remeshedChunks;
 		{
 			std::lock_guard<std::mutex> lock(remeshing_mtx_);
-			while (!remeshed_meshes_.empty()) {
-				std::unique_ptr<Mesh> mesh = std::move(remeshed_meshes_.front());
+			while (!remeshed_chunks_.empty()) {
+				ChunkPtr chunk = std::move(remeshed_chunks_.front());
 
-				remeshed_meshes_.pop();
+				remeshed_chunks_.pop();
 
-				remeshedMeshes.push_back(std::move(mesh));
+				remeshedChunks.push_back(std::move(chunk));
 			}
 		}
 
@@ -132,31 +112,64 @@ namespace minecraft {
 			std::for_each(std::make_move_iterator(readyChunks.begin()),
 				std::make_move_iterator(readyChunks.end()),
 				[this](std::unique_ptr<Chunk> chunk) {
-					chunks_[chunk->worldPos] = std::move(chunk);
+					chunk->uploadToGpu();
+					chunks_[chunk->pos()] = std::move(chunk);
 				});
 
-			std::for_each(std::make_move_iterator(readyMeshes.begin()),
-				std::make_move_iterator(readyMeshes.end()),
-				[this](std::unique_ptr<Mesh> mesh) {
-					mesh->uploadToGPU();
-					meshes_[mesh->worldPos()] = std::move(mesh);
+			std::for_each(std::make_move_iterator(remeshedChunks.begin()),
+				std::make_move_iterator(remeshedChunks.end()),
+				[this](ChunkPtr chunk) {
+					chunk->uploadToGpu();
+					chunks_[chunk->pos()] = std::move(chunk);
 				});
 
-			std::for_each(std::make_move_iterator(remeshedMeshes.begin()),
-				std::make_move_iterator(remeshedMeshes.end()),
-				[this](std::unique_ptr<Mesh> mesh) {
-					mesh->uploadToGPU();
-					meshes_[mesh->worldPos()] = std::move(mesh);
-				});
 
-			for (const auto& [pos, mesh] : meshes_) {
-				mesh->draw(sh);
+			// 1) Opaque + cutout (depth write ON, blending OFF)
+			glDisable(GL_BLEND);
+			glDepthMask(GL_TRUE);
+			sh->setInt("u_MaterialMode", 0);
+			for (const auto& [pos, chunk] : chunks_) {
+				if (chunk->hasOpaque())
+					chunk->drawOpaque(sh);
 			}
+
+			// 2) Transparent (depth write OFF, blending ON)
+			std::vector<const Chunk*> transparentChunks;
+			transparentChunks.reserve(chunks_.size());
+			for (const auto& [pos, ch] : chunks_) {
+				if (ch->hasTransparent())
+					transparentChunks.push_back(ch.get());
+			}
+
+			/*
+			std::sort(transparentChunks.begin(), transparentChunks.end(),
+				[&](const Chunk* a, const Chunk* b) {
+					auto ca = glm::vec3(a->pos().x * (int)CHUNK_WIDTH + CHUNK_WIDTH * 0.5f,
+										CHUNK_HEIGHT * 0.5f,
+										a->pos().y * (int)CHUNK_DEPTH + CHUNK_DEPTH * 0.5f);
+					auto cb = glm::vec3(b->pos().x * (int)CHUNK_WIDTH + CHUNK_WIDTH * 0.5f,
+										CHUNK_HEIGHT * 0.5f,
+										b->pos().y * (int)CHUNK_DEPTH + CHUNK_DEPTH * 0.5f);
+					return glm::length2(ca - camPos) > glm::length2(cb - camPos); // дальние первыми
+				});
+			*/
+
+			// glEnable(GL_BLEND);
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+			glDepthMask(GL_FALSE);
+			sh->setInt("u_MaterialMode", 1);
+			sh->setFloat("u_AlphaScale", 0.3f);
+			for (auto ch : transparentChunks) {
+				ch->drawTransparent(sh);
+			}
+			glDepthMask(GL_TRUE);
 		}
+
+
 	}
 
-	size_t World::ChunkCount() const { return meshes_.size(); }
-	size_t World::CachedChunkCount() const { return cached_meshes_.size(); }
+	size_t World::ChunkCount() const { return chunks_.size(); }
+	size_t World::CachedChunkCount() const { return cached_chunks_.size(); }
 
 	void World::updateWorld(glm::ivec2 center) {
 		std::lock_guard<std::mutex> lock(world_mtx_);
@@ -174,17 +187,16 @@ namespace minecraft {
 		}
 
 		int unloadRadius = genRadius_ + 2;
-		for (auto it = meshes_.begin(); it != meshes_.end();) {
+		for (auto it = chunks_.begin(); it != chunks_.end();) {
 			glm::ivec2 meshPos = it->first;
 			if (abs(meshPos.x - center.x) > unloadRadius || abs(meshPos.y - center.y) > unloadRadius) {
 				const auto pos = it->first;
 				ChunkPtr chunk = std::move(chunks_[pos]);
-				if (chunk->touched) {
+				if (chunk->isTouched()) {
 					cached_chunks_[pos] = std::move(chunk);
-					cached_meshes_[pos] = std::move(meshes_[pos]);
+					// cached_meshes_[pos] = std::move(meshes_[pos]);
 				}
-				chunks_.erase(pos);
-				it = meshes_.erase(it);
+				it = chunks_.erase(it);
 			}
 			else {
 				++it;
@@ -206,36 +218,32 @@ namespace minecraft {
 			}
 
 			std::unique_ptr<Chunk> chunk;
-			std::unique_ptr<Mesh> mesh;
 			bool loaded{ false };
 			{
 				std::lock_guard<std::mutex> lock(world_mtx_);
 				auto chunk_it = cached_chunks_.find(pos);
-				auto mesh_it = cached_meshes_.find(pos);
-				if (chunk_it != cached_chunks_.end() && mesh_it != cached_meshes_.end()) {
+				if (chunk_it != cached_chunks_.end()) {
 					chunk = std::move((cached_chunks_.extract(chunk_it->first)).mapped());
-					mesh = std::move((cached_meshes_.extract(mesh_it->first)).mapped());
 					loaded = true;
 				}
 			}
 
 			if (!loaded) {
 				chunk = std::make_unique<Chunk>(pos);
-				mesh = std::make_unique<Mesh>(this);
-				mesh->buildFromChunk(chunk.get());
 			}
 			// std::cout << "Mesh [" << mesh->worldPos().x << ", " << mesh->worldPos().y << "] builded." << std::endl;
 
 			{
 				std::lock_guard<std::mutex> lock(creation_mtx_);
 				ready_chunks_.emplace(std::move(chunk));
-				ready_meshes_.emplace(std::move(mesh));
+				// ready_meshes_.emplace(std::move(mesh));
 
 				//	std::cout << "Move this mesh to ready structures." << std::endl;
 			}
 
 		}
 	}
+
 	void World::workerThreadRemeshing() {
 		while (true) {
 			glm::ivec2 pos;
@@ -259,12 +267,10 @@ namespace minecraft {
 					continue;
 				}
 			}
-			auto mesh = std::make_unique<Mesh>(this);
-			mesh->buildFromChunk(chunk);
-
+			auto remeshed_chunk = std::make_unique<Chunk>(chunk);
 			{
 				std::lock_guard<std::mutex> lock(remeshing_mtx_);
-				remeshed_meshes_.emplace(std::move(mesh));
+				remeshed_chunks_.emplace(std::move(remeshed_chunk));
 			}
 		}
 	}

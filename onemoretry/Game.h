@@ -18,7 +18,7 @@ namespace minecraft {
 	class World;
 	class Player;
 	class Sun;
-	struct Chunk;
+	class Chunk;
 
 
 	class Game {

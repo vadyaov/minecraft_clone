@@ -252,7 +252,7 @@ VoxelHit RaycastVoxel(const glm::vec3& origin, const glm::vec3& dirIn, float max
 
 	void Game::Run() {
 		glEnable(GL_DEPTH_TEST);
-		glEnable(GL_BLEND);
+		// glEnable(GL_BLEND);
 
 		while (!glfwWindowShouldClose(_window)) {
 			glClearColor(135.0f / 255.0f, 206.0f / 255.0f, 235.0f / 255.0f, 1.0f);
@@ -307,7 +307,10 @@ VoxelHit RaycastVoxel(const glm::vec3& origin, const glm::vec3& dirIn, float max
 
 			if (doL || doR) {
 				float maxDist = 6.0f;
-				auto isSolid = [&](const glm::ivec3& p){ return _world->GetBlockWorld(p.x, p.y, p.z) != minecraft::BlockType::Air; };
+				auto isSolid = [&](const glm::ivec3& p) {
+					auto t = _world->GetBlockWorld(p.x, p.y, p.z);
+					return kBlockProps.at(t).solid;
+				};
 				auto hit = RaycastVoxel(_camera->Position, _camera->Front, maxDist, isSolid);
 				if (hit.hit) {
 					if (doL) {

@@ -37,8 +37,8 @@ namespace minecraft {
 	static inline int LocalZ(int wz) { return floorMod(wz, (int)CHUNK_DEPTH); }
 
 
+	class Chunk;
 	class Mesh;
-	struct Chunk;
 
 	// TODO: migrate to the unordered_map and make hash func for glm::ivec2
 	struct glmivec2_less {
@@ -81,10 +81,10 @@ private:
 	/// while generating mesh. Did this to decide whether to draw border between chunks or not
 	/// </summary>
 	std::map < glm::ivec2, ChunkPtr, glmivec2_less> chunks_;
-	std::map<glm::ivec2, MeshPtr, glmivec2_less> meshes_;
+	// std::map<glm::ivec2, MeshPtr, glmivec2_less> meshes_;
 
 	std::map<glm::ivec2, ChunkPtr, glmivec2_less> cached_chunks_;
-	std::map<glm::ivec2, MeshPtr, glmivec2_less> cached_meshes_;
+	// std::map<glm::ivec2, MeshPtr, glmivec2_less> cached_meshes_;
 
 	int genRadius_;
 
@@ -97,14 +97,14 @@ private:
 	mutable std::mutex remeshing_mtx_;
 	std::condition_variable remeshing_cv_;
 	std::queue<glm::ivec2> remeshing_tasks_;
-	std::queue<MeshPtr> remeshed_meshes_;
+	std::queue<ChunkPtr> remeshed_chunks_;
 
 
 	// protects all fields below
 	mutable std::mutex creation_mtx_;
 	std::condition_variable creation_cv_;
 	std::queue<glm::ivec2> creation_tasks_;
-	std::queue<MeshPtr> ready_meshes_;
+	// std::queue<MeshPtr> ready_meshes_;
 	std::queue<ChunkPtr> ready_chunks_;
 
 };

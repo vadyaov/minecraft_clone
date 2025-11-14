@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Chunk.h"
+#include "Block.h"
 
 #include <array>
 #include <memory>
@@ -13,34 +13,68 @@ class Shader;
 namespace minecraft {
 
 	class World;
+	class Chunk;
 
 	class Mesh {
 	public:
-		Mesh(const World* parent);
-		~Mesh();
+		Mesh(const Chunk* parent);
+		virtual ~Mesh();
 
-		void buildFromChunk(const Chunk* chunk);
+		virtual void buildFromChunk() = 0;
 		void uploadToGPU();
+
 		void draw(const Shader* sh);
 
+		static std::unique_ptr<Mesh> Create(bool is_opaque);
+
+		/*
 		bool isNear(glm::ivec2 pos) const {
+			const auto curr_pos = _parent_chunk->pos();
 			// not near diagonal (4 meshes)                           // remesh the same + 4 nearest = 5
-			return !(abs(pos_.x - pos.x) == 1 && abs(pos_.y - pos.y) == 1) && (abs(pos_.x - pos.x) == 1 || abs(pos_.y - pos.y) == 1 || pos == pos_);
+			return !(abs(curr_pos.x - pos.x) == 1 && abs(curr_pos.y - pos.y) == 1) && (abs(curr_pos.x - pos.x) == 1 || abs(curr_pos.y - pos.y) == 1 || curr_pos == pos);
 		}
+		*/
 
-		glm::ivec2 worldPos() const { return pos_; }
+		bool empty() const { return _vertices.empty() || _indices.empty(); }
 
-	private:
-		void addFace(const std::array<Vertex, 4>& faceVertices, const glm::vec3& position, const glm::vec2& uvOffset, const glm::vec2& uvScale);
+		void addFace(const std::array<Vertex, 4>& face, const glm::vec3& pos, const glm::vec2& uvOff, const glm::vec2& uvScale);
+
+	protected:
 
 		GLuint VBO, EBO, VAO;
-		std::vector<Vertex> vertices_;
-		std::vector<GLuint> indices_;
 
-		glm::ivec2 pos_;
+		std::vector<Vertex> _vertices;
+		std::vector<GLuint> _indices;
 
-		const World* parent_;
+		const Chunk* _parent_chunk;
 	};
+
+	class OpaqueMesh final : public Mesh {
+	public:
+		OpaqueMesh(const Chunk* parent) : Mesh(parent) {}
+		~OpaqueMesh() {}
+
+		void buildFromChunk() override;
+	};
+
+	class TransparentMesh final : public Mesh {
+	public:
+		TransparentMesh(const Chunk* parent) : Mesh(parent) {}
+		~TransparentMesh() {}
+
+		void buildFromChunk() override;
+	};
+
+	std::unique_ptr<Mesh> Mesh::Create(bool is_opaque) {
+		std::unique_ptr<Mesh> mesh = nullptr;
+		if (is_opaque) {
+			mesh = std::make_unique<OpaqueMesh>();
+		}
+		else {
+			mesh = std::make_unique<TransparentMesh>();
+		}
+		return mesh;
+	}
 
 }
 
